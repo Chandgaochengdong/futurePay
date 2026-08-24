@@ -165,6 +165,7 @@
 
 - **`consume(tx_hash)` 发生在评估之前、且与终态无关**。如果只在放款成功时记账，一个被冻结的单的 `tx_hash` 就能被后来的单复用。
 - **`LlmClient` 的两次调用都在 `IronLawGate` 之后**。`writeReason` 的入参是 `Verdict` 而不是订单原始数据 —— 判决已经做完，这一层物理上没有改变结论的可能。
+- **LLM 调用失败不打断批次**。`DecisionAssembler` 捕获运行时异常：该单 signals 置空、reason 降级为显式标注失败原因的 stub 文案，资金字段来自 `Verdict` 原样保留，其余单照常输出 —— 接真实 LLM 后网络故障是常态，不能因为文案层故障丢掉整批已算完的判决。
 
 ### 3.3 核心业务规则
 
@@ -354,6 +355,7 @@ proposed == null                      ⇒ 视为超出（算不出来 = 不许�
 | 命令行参数错误 | `RunConfig.UsageException` | 打印用法 | stderr + 退出码 1 |
 | 铁律被违反（规则集或引擎有 bug） | `IronLawViolationException` | 该单降级为 `ENGINE-FAULT` + `ESCALATE_COMPLIANCE`，授权金额 0；其余单继续 | JSONL 中显式可见，且保留被拒判决的全部 finding（`rule_id` 可见） |
 | 规则/引擎抛出未预期运行时异常（程序缺陷） | `RuntimeException` | 同铁律违反：该单降级为 `ENGINE-FAULT` + `ESCALATE_COMPLIANCE`，授权金额 0；其余单继续 | JSONL 中显式可见（异常类型 + 消息进 finding） |
+| LLM 调用失败（基础设施故障） | `RuntimeException` | 该单 signals 置空、reason 降级为显式标注的 stub 文案；判决字段不变；其余单继续 | JSONL `reason` 显式可见（异常类型 + 消息） |
 | 未实现的 `LLM_PROVIDER` | `UnsupportedOperationException` | 拒绝启动 | 明确报错，绝不静默走 stub |
 | 查询不到的权威数据（客户/资产/地址/汇率） | 不是异常 | `Optional.empty()` → 规则层保守判定 | 对应 finding + `evidence` 里 `found: false` |
 

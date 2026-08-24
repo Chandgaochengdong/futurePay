@@ -18,6 +18,9 @@ import java.util.List;
  */
 public final class DecisionAssembler {
 
+    /** LLM 故障时生成确定性理由的兜底实现 —— 离线 stub，永不失败。 */
+    private static final LlmClient FALLBACK_REASON_WRITER = new StubLlmClient();
+
     private final LlmClient llm;
     private final String engineVersion;
     private final Instant policyNow;
@@ -28,11 +31,28 @@ public final class DecisionAssembler {
         this.policyNow = policyNow;
     }
 
+    /**
+     * 组装一单的最终输出。
+     *
+     * <p>LLM 调用失败不打断批次：该单 signals 置空、reason 降级为显式标注的 stub 理由，
+     * 资金字段来自 {@link Verdict} 原样保留 —— 故障只影响文案，不影响判决（D-1 的运行时那一半）。
+     * 任一调用失败即整体降级，两条失败路径共用同一个失败标记，不存在静默丢失。
+     */
     public Decision assemble(Verdict verdict) {
-        NoteClassification classification = llm.classifyNote(verdict.order().customerNote());
-        List<Signal> signals = classification.label().equals(NoteClassification.NEUTRAL)
-                ? List.of()
-                : List.of(Signal.fromCustomerNote(classification.label()));
+        List<Signal> signals;
+        String reason;
+        try {
+            NoteClassification classification = llm.classifyNote(verdict.order().customerNote());
+            signals = classification.label().equals(NoteClassification.NEUTRAL)
+                    ? List.of()
+                    : List.of(Signal.fromCustomerNote(classification.label()));
+            reason = llm.writeReason(verdict);
+        } catch (RuntimeException e) {
+            signals = List.of();
+            reason = "（LLM 调用失败：" + e.getClass().getName() + "：" + String.valueOf(e.getMessage())
+                    + "。以下理由由离线 stub 生成，判决不受影响。）"
+                    + FALLBACK_REASON_WRITER.writeReason(verdict);
+        }
 
         return new Decision(
                 verdict.order().orderId(),
@@ -43,7 +63,7 @@ public final class DecisionAssembler {
                 verdict.findings(),
                 signals,
                 verdict.evidence(),
-                llm.writeReason(verdict),
+                reason,
                 engineVersion,
                 policyNow);
     }
