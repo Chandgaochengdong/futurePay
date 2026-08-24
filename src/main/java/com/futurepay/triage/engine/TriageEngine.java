@@ -13,6 +13,7 @@ import com.futurepay.triage.model.WithdrawalOrder;
 import com.futurepay.triage.rules.Rule;
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -67,15 +68,16 @@ public final class TriageEngine {
     }
 
     /**
-     * 单单评估，铁律违反时降级为「引擎故障转人工」而不是让整批崩掉。
+     * 单单评估，任何程序缺陷都降级为「引擎故障转人工」而不是让整批崩掉。
      *
      * <p>取舍见 DECISIONS D-14：无人值守跑上万单时，一单的引擎 bug 不该让另外 9999 单停摆；
-     * 但它必须在输出里显式可见，且绝不放款。
+     * 但它必须在输出里显式可见，且绝不放款。不只铁律违反 —— 规则或引擎抛出的任何未预期
+     * 运行时异常同样是程序缺陷，同样走 ENGINE-FAULT（否则它会穿透 Main 把整批打崩）。
      */
     public Verdict evaluateFaultSafe(Order order, boolean duplicateTxHash) {
         try {
             return evaluate(order, duplicateTxHash);
-        } catch (IronLawViolationException e) {
+        } catch (RuntimeException e) {
             return faultVerdict(order, e);
         }
     }
@@ -128,17 +130,38 @@ public final class TriageEngine {
         return Optional.empty();
     }
 
-    private Verdict faultVerdict(Order order, IronLawViolationException e) {
+    /**
+     * 程序缺陷时的降级判决：被拒判决的全部 finding 保留在输出里，ENGINE-FAULT 追加在最后。
+     *
+     * <p>保留原始 finding 是排查的基础 —— 铁律被违反说明规则集或引擎有 bug，
+     * 运维拿到故障单时必须能直接看到是哪些规则参与了那个判决，而不是只有一条 ENGINE-FAULT。
+     * 铁律之外抛出的未预期异常没有可归因的 finding，异常类型与消息进输出。
+     * package-private 仅为让归因测试能直接构造异常后断言输出。
+     */
+    Verdict faultVerdict(Order order, RuntimeException e) {
+        IronLawViolationException iron = e instanceof IronLawViolationException i ? i : null;
+        String detail = String.valueOf(e.getMessage());
+        Map<String, Object> observed = new LinkedHashMap<>();
+        observed.put("detail", detail);
+        if (iron != null) {
+            observed.put("iron_law", iron.ironLaw());
+        } else {
+            observed.put("exception", e.getClass().getName());
+        }
         Finding fault = new Finding(
                 ENGINE_FAULT_RULE_ID,
-                e.ironLaw(),
+                iron != null ? iron.ironLaw() : e.getClass().getSimpleName(),
                 Outcome.ESCALATE_COMPLIANCE,
-                "引擎检测到铁律冲突并阻止了本单：" + e.getMessage(),
-                Map.of("iron_law", e.ironLaw(), "detail", e.getMessage()));
+                iron != null
+                        ? "引擎检测到铁律冲突并阻止了本单：" + detail
+                        : "引擎执行本单时抛出未预期异常并阻止了本单：" + detail,
+                observed);
+        List<Finding> findings = new ArrayList<>(iron != null ? iron.offendingFindings() : List.<Finding>of());
+        findings.add(fault);
         return new Verdict(
                 order,
                 Outcome.ESCALATE_COMPLIANCE,
-                List.of(fault),
+                findings,
                 AuthorizedAmount.none(releaseUnit(order)),
                 List.<Evidence>of());
     }

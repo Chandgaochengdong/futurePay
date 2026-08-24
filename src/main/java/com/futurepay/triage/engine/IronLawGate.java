@@ -32,12 +32,12 @@ public final class IronLawGate {
         boolean freezeRequired = verdict.findings().stream()
                 .anyMatch(f -> f.requiredOutcome() == Outcome.FREEZE);
         if (freezeRequired && verdict.outcome() != Outcome.FREEZE) {
-            throw new IronLawViolationException("铁律 2", verdict.order().orderId(),
+            throw violation("铁律 2", verdict,
                     "有规则要求 FREEZE，但终态是 " + verdict.outcome()
                             + "。severity 排序被破坏，或有代码试图降级 FREEZE。");
         }
         if (verdict.outcome() == Outcome.FREEZE && !verdict.authorizedAmount().isZero()) {
-            throw new IronLawViolationException("铁律 2", verdict.order().orderId(),
+            throw violation("铁律 2", verdict,
                     "FREEZE 的单授权了非零金额 " + verdict.authorizedAmount().amount());
         }
     }
@@ -45,7 +45,7 @@ public final class IronLawGate {
     /** 只有 COMPLETE 会放款；其余一切终态的授权金额必须为 0。 */
     private void checkOnlyCompleteReleasesFunds(Verdict verdict) {
         if (!verdict.outcome().releasesFunds() && !verdict.authorizedAmount().isZero()) {
-            throw new IronLawViolationException("铁律 1", verdict.order().orderId(),
+            throw violation("铁律 1", verdict,
                     "终态 " + verdict.outcome() + " 不应放款，但授权金额为 "
                             + verdict.authorizedAmount().amount());
         }
@@ -70,15 +70,20 @@ public final class IronLawGate {
         BigDecimal proposed = facts.proposedOutboundUsd();
 
         if (proposed == null) {
-            throw new IronLawViolationException("铁律 1", verdict.order().orderId(),
+            throw violation("铁律 1", verdict,
                     "拟放出金额无法核算成 USD 等值，不得放行");
         }
         BigDecimal allowance = FundsArithmetic.allowanceUsd(confirmed);
         if (FundsArithmetic.exceedsConfirmed(proposed, confirmed)) {
-            throw new IronLawViolationException("铁律 1", verdict.order().orderId(),
+            throw violation("铁律 1", verdict,
                     "拟放出 " + proposed.toPlainString() + " USD 超过已确认到账 "
                             + confirmed.toPlainString() + " USD（含 policy 授权的滑点容忍 "
                             + allowance.toPlainString() + " USD）");
         }
+    }
+
+    /** 构造铁律违反异常，并携带被拒判决的全部 finding 用于归因。 */
+    private static IronLawViolationException violation(String ironLaw, Verdict verdict, String message) {
+        return new IronLawViolationException(ironLaw, verdict, message);
     }
 }

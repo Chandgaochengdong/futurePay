@@ -240,7 +240,7 @@
                                             ◉ 终端报告 + JSONL 审计记录
 ```
 
-关键性质：**「引擎故障」这条边不放款也不静默**。铁律违反属于程序缺陷而非业务异常，因此 `IronLawGate` 抛异常；但无人值守跑上万单时，一单的 bug 不该让另外 9999 单停摆，所以 `TriageEngine.evaluateFaultSafe` 把它降级为一条 `ENGINE-FAULT` finding 转人工，在输出里显式可见（D-14）。
+关键性质：**「引擎故障」这条边不放款也不静默**。铁律违反属于程序缺陷而非业务异常，因此 `IronLawGate` 抛异常；但无人值守跑上万单时，一单的 bug 不该让另外 9999 单停摆，所以 `TriageEngine.evaluateFaultSafe` 把它降级为一条 `ENGINE-FAULT` finding 转人工，在输出里显式可见（D-14）。不只铁律违反：规则或引擎抛出的**任何**未预期运行时异常（NPE、越界、除零等）同样是程序缺陷，同样只降级该单、其余单继续 —— 否则一条写错的规则会穿透 `Main` 把整批打崩。
 
 #### 3.3.3 全量评估而非短路
 
@@ -266,7 +266,7 @@ AuthorizedAmount authorized = outcome.releasesFunds()
 
 #### 3.3.4 三条铁律与最终闸门
 
-铁律是**不变量**，规则是**策略**。策略会随业务增删改，不变量不该跟着变，所以铁律做成独立闸门放在规则之后、输出之前，检查的是**判决本身**而不是订单。效果是：任何人写错任何一条规则，都不可能产生一个破铁律的输出，最坏情况是这里抛异常、该单被标记引擎故障转人工。
+铁律是**不变量**，规则是**策略**。策略会随业务增删改，不变量不该跟着变，所以铁律做成独立闸门放在规则之后、输出之前，检查的是**判决本身**而不是订单。效果是：任何人写错任何一条规则，都不可能产生一个破铁律的输出，最坏情况是这里抛异常、该单被标记引擎故障转人工。故障单的输出保留被拒判决的全部 finding，排查时能直接看到是哪条规则参与了破铁律的判决。
 
 | 铁律 | 内容 | 实现 |
 |---|---|---|
@@ -352,7 +352,8 @@ proposed == null                      ⇒ 视为超出（算不出来 = 不许�
 |---|---|---|---|
 | 权威数据/队列文件缺失、格式非法、字段缺失或类型不对 | `MaterialsException` | **快速失败**，不继续跑 | stderr + 退出码 2 |
 | 命令行参数错误 | `RunConfig.UsageException` | 打印用法 | stderr + 退出码 1 |
-| 铁律被违反（规则集或引擎有 bug） | `IronLawViolationException` | 该单降级为 `ENGINE-FAULT` + `ESCALATE_COMPLIANCE`，授权金额 0；其余单继续 | JSONL 中显式可见 |
+| 铁律被违反（规则集或引擎有 bug） | `IronLawViolationException` | 该单降级为 `ENGINE-FAULT` + `ESCALATE_COMPLIANCE`，授权金额 0；其余单继续 | JSONL 中显式可见，且保留被拒判决的全部 finding（`rule_id` 可见） |
+| 规则/引擎抛出未预期运行时异常（程序缺陷） | `RuntimeException` | 同铁律违反：该单降级为 `ENGINE-FAULT` + `ESCALATE_COMPLIANCE`，授权金额 0；其余单继续 | JSONL 中显式可见（异常类型 + 消息进 finding） |
 | 未实现的 `LLM_PROVIDER` | `UnsupportedOperationException` | 拒绝启动 | 明确报错，绝不静默走 stub |
 | 查询不到的权威数据（客户/资产/地址/汇率） | 不是异常 | `Optional.empty()` → 规则层保守判定 | 对应 finding + `evidence` 里 `found: false` |
 
